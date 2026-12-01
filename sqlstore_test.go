@@ -149,3 +149,68 @@ func TestSQLStore_SubscriberLifecycle(t *testing.T) {
 		t.Fatal("unsubscribed must drop out of the verified set")
 	}
 }
+
+// tables lists the tables db holds, by name.
+func tables(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeRows(rows)
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// A database that holds only a status page's subscribers gets the subscriber
+// table and no other, and a store over it keeps the whole subscription
+// lifecycle; InitSchema still builds every table, the subscriber one among them.
+func TestSQLStore_InitSubscriberSchemaCreatesTheSubscriberTableAlone(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	s := NewSQLStore(db)
+	for range 2 {
+		if err := s.InitSubscriberSchema(ctx); err != nil {
+			t.Fatalf("InitSubscriberSchema: %v", err)
+		}
+	}
+	if got := tables(t, db); len(got) != 1 || got[0] != "pharos_subscribers" {
+		t.Fatalf("tables after InitSubscriberSchema = %v, want only pharos_subscribers", got)
+	}
+	if err := s.InsertSubscriber(ctx, &Subscriber{EmailEncrypted: "enc:a", EmailHash: "ha", VerifyTokenHash: "vh", UnsubTokenHash: "uh"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.VerifySubscriber(ctx, "vh"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.GetVerifiedSubscribers(ctx); err != nil || len(v) != 1 {
+		t.Fatalf("verified subscribers = %+v, %v; want the one", v, err)
+	}
+	if err := s.UnsubscribeByToken(ctx, "uh"); err != nil {
+		t.Fatal(err)
+	}
+
+	full := newSQLStore(t, time.Unix(1000, 0))
+	got := tables(t, full.db)
+	if len(got) != 9 {
+		t.Fatalf("tables after InitSchema = %v, want the nine status tables", got)
+	}
+	held := map[string]bool{}
+	for _, name := range got {
+		held[name] = true
+	}
+	if !held["pharos_subscribers"] || !held["pharos_services"] || !held["pharos_maintenance_windows"] {
+		t.Fatalf("tables after InitSchema = %v, want the subscriber, service and window tables among them", got)
+	}
+}

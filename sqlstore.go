@@ -42,12 +42,32 @@ var sqlSchema = []string{
 	`CREATE TABLE IF NOT EXISTS pharos_incident_updates (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, created_at INTEGER DEFAULT (unixepoch()))`,
 	`CREATE TABLE IF NOT EXISTS pharos_uptime_metrics (endpoint_slug TEXT NOT NULL, date TEXT NOT NULL, uptime_percent REAL DEFAULT 100.0, total_checks INTEGER DEFAULT 0, successful_checks INTEGER DEFAULT 0, avg_response_time_ms INTEGER, PRIMARY KEY (endpoint_slug, date))`,
 	`CREATE TABLE IF NOT EXISTS pharos_status_log (id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint_slug TEXT NOT NULL, old_status TEXT, new_status TEXT NOT NULL, reason TEXT, incident_id TEXT, created_at INTEGER DEFAULT (unixepoch()))`,
+}
+
+// subscriberSchema is the subscriber table, the one table InitSchema and
+// InitSubscriberSchema both create.
+var subscriberSchema = []string{
 	`CREATE TABLE IF NOT EXISTS pharos_subscribers (id TEXT PRIMARY KEY, email_encrypted TEXT NOT NULL, email_hash TEXT NOT NULL UNIQUE, verify_token_hash TEXT NOT NULL, unsub_token_hash TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT (unixepoch()), verified_at INTEGER, unsubscribed_at INTEGER)`,
 }
 
 // InitSchema creates the tables/indexes (idempotent); run once at boot before use.
 func (s *SQLStore) InitSchema(ctx context.Context) error {
-	for _, stmt := range sqlSchema {
+	if err := s.exec(ctx, sqlSchema); err != nil {
+		return err
+	}
+	return s.exec(ctx, subscriberSchema)
+}
+
+// InitSubscriberSchema creates only the subscriber table (idempotent), for a
+// database that holds a status page's subscribers and none of its services,
+// checks, incidents or windows: the subscriber methods are the only ones a
+// store over such a database answers.
+func (s *SQLStore) InitSubscriberSchema(ctx context.Context) error {
+	return s.exec(ctx, subscriberSchema)
+}
+
+func (s *SQLStore) exec(ctx context.Context, stmts []string) error {
+	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
