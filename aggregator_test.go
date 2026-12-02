@@ -1,6 +1,8 @@
 package pharos
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -78,5 +80,71 @@ func TestAggregator_RunOnceCoversTodayAndYesterday(t *testing.T) {
 	got, _ := store.GetUptimeMetrics(ctx, "api", "", 100000)
 	if len(got) != 2 {
 		t.Fatalf("RunOnce must aggregate today AND yesterday; got %d metrics", len(got))
+	}
+}
+
+// stopTwice calls stop twice and reports a panic of either call as a failure.
+func stopTwice(t *testing.T, what string, stop func()) {
+	t.Helper()
+	for i := 1; i <= 2; i++ {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: Stop call %d panicked: %v", what, i, r)
+				}
+			}()
+			stop()
+		}()
+	}
+}
+
+// countingStore counts the reads a loop's first step makes: the aggregator's
+// endpoint listing and the checker's active incidents.
+type countingStore struct {
+	StatusStore
+	reads atomic.Int32
+}
+
+func (c *countingStore) GetAllEndpoints(ctx context.Context) ([]Endpoint, error) {
+	c.reads.Add(1)
+	return c.StatusStore.GetAllEndpoints(ctx)
+}
+
+func (c *countingStore) GetActiveIncidents(ctx context.Context) ([]Incident, error) {
+	c.reads.Add(1)
+	return c.StatusStore.GetActiveIncidents(ctx)
+}
+
+// startsAtOnce fails unless start returns within a second.
+func startsAtOnce(t *testing.T, what string, start func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { start(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Errorf("%s: a Start after Stop did not return", what)
+	}
+}
+
+// A Start run on its own goroutine is ordered against Stop, as a host's driver
+// runs it: Stop never waits beside the loop counting itself in (the race
+// detector reports that otherwise), a Start after Stop returns at once, and a
+// second Stop is safe.
+func TestUptimeAggregator_StopIsOrderedAgainstAGoroutineStart(t *testing.T) {
+	for range 200 {
+		a, err := NewUptimeAggregator(AggregatorConfig{Store: NewMemStore(), Interval: time.Hour, Now: at1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go a.Start()
+		a.Stop()
+	}
+	store := &countingStore{StatusStore: NewMemStore()}
+	a, _ := NewUptimeAggregator(AggregatorConfig{Store: store, Interval: time.Hour, Now: at1000})
+	stopTwice(t, "aggregator", a.Stop)
+	startsAtOnce(t, "aggregator", a.Start)
+	if n := store.reads.Load(); n != 0 {
+		t.Errorf("a Start after Stop read the store %d times, want none", n)
 	}
 }

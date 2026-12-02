@@ -29,6 +29,7 @@ type UptimeAggregator struct {
 	logf        func(string, ...any)
 	stopCh      chan struct{}
 	wg          sync.WaitGroup
+	life        lifecycle
 }
 
 // NewUptimeAggregator validates the config and returns an aggregator.
@@ -60,8 +61,12 @@ func NewUptimeAggregator(c AggregatorConfig) (*UptimeAggregator, error) {
 }
 
 // Start runs an initial aggregation then repeats every Interval until Stop.
+// It may run on its own goroutine: a Start that Stop has already ended
+// returns at once.
 func (a *UptimeAggregator) Start() {
-	a.wg.Add(1)
+	if !a.life.begin(&a.wg) {
+		return
+	}
 	defer a.wg.Done()
 	a.RunOnce(context.Background())
 	ticker := time.NewTicker(a.interval)
@@ -76,10 +81,40 @@ func (a *UptimeAggregator) Start() {
 	}
 }
 
-// Stop halts the loop and waits for it to exit.
+// Stop halts the loop and waits for it to exit; a second Stop does nothing more.
 func (a *UptimeAggregator) Stop() {
-	close(a.stopCh)
+	a.life.end(a.stopCh)
 	a.wg.Wait()
+}
+
+// lifecycle orders a loop's Start, which may run on its own goroutine, against
+// its Stop: begin counts the loop on its WaitGroup only while Stop has not
+// run, under the lock end takes, so Stop's Wait never runs beside that Add and
+// never returns while a loop it did not see is about to start.
+type lifecycle struct {
+	mu      sync.Mutex
+	stopped bool
+}
+
+// begin adds the loop to wg and answers true, or answers false once end ran.
+func (l *lifecycle) begin(wg *sync.WaitGroup) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopped {
+		return false
+	}
+	wg.Add(1)
+	return true
+}
+
+// end marks the loop stopped and closes stop, once.
+func (l *lifecycle) end(stop chan struct{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.stopped {
+		l.stopped = true
+		close(stop)
+	}
 }
 
 // RunOnce aggregates today and yesterday for every endpoint. Exported so a consumer can drive it and

@@ -154,6 +154,7 @@ type HealthChecker struct {
 	activeIncidents map[string]string // endpoint slug → open incident id
 	stopCh          chan struct{}
 	wg              sync.WaitGroup
+	life            lifecycle
 }
 
 // NewHealthChecker validates the config and returns a checker.
@@ -200,9 +201,12 @@ type configError struct{ msg string }
 func (e *configError) Error() string { return e.msg }
 
 // Start runs the check loop until Stop: it first resolves stale incidents from a prior run, waits the
-// grace period for mesh convergence, runs an initial check, then checks every Interval.
+// grace period for mesh convergence, runs an initial check, then checks every Interval. It may run on
+// its own goroutine: a Start that Stop has already ended returns at once.
 func (h *HealthChecker) Start() {
-	h.wg.Add(1)
+	if !h.life.begin(&h.wg) {
+		return
+	}
 	defer h.wg.Done()
 
 	h.ResolveStaleIncidents(context.Background())
@@ -229,9 +233,9 @@ func (h *HealthChecker) Start() {
 	}
 }
 
-// Stop halts the loop and waits for it to exit.
+// Stop halts the loop and waits for it to exit; a second Stop does nothing more.
 func (h *HealthChecker) Stop() {
-	close(h.stopCh)
+	h.life.end(h.stopCh)
 	h.wg.Wait()
 }
 

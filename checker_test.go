@@ -128,3 +128,27 @@ func TestHTTPProber_StatusMappingHitsHeartbeat(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// The checker's Start is ordered against its Stop as the aggregator's is.
+func TestHealthChecker_StopIsOrderedAgainstAGoroutineStart(t *testing.T) {
+	checker := func(store StatusStore) *HealthChecker {
+		h, err := NewHealthChecker(CheckerConfig{Store: store, Prober: &fakeProber{},
+			ConfigEndpoints: []Endpoint{{Slug: "api", Name: "API", URL: "http://x", Enabled: true}}, Interval: time.Hour, Now: at1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	for range 200 {
+		h := checker(NewMemStore())
+		go h.Start()
+		h.Stop()
+	}
+	store := &countingStore{StatusStore: NewMemStore()}
+	h := checker(store)
+	stopTwice(t, "checker", h.Stop)
+	startsAtOnce(t, "checker", h.Start)
+	if n := store.reads.Load(); n != 0 {
+		t.Errorf("a Start after Stop read the store %d times, want none", n)
+	}
+}
